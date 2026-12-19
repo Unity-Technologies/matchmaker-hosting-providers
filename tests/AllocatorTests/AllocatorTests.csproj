@@ -27,5 +27,6 @@
         <ProjectReference Include="..\..\modules\RocketScienceAllocator\Project\RocketScienceAllocator.csproj"/>
         <ProjectReference Include="..\..\modules\GameyeAllocator\Project\GameyeAllocator.csproj"/>
         <ProjectReference Include="..\..\modules\LocalServerAllocator\Project\LocalServerAllocator.csproj"/>
+        <ProjectReference Include="..\..\modules\SplatterVaultAllocator\Project\SplatterVaultAllocator.csproj"/>
     </ItemGroup>
 </Project>

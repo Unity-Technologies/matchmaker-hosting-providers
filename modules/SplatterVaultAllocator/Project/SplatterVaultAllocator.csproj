@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net9.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <Configurations>Debug;Release</Configurations>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Com.Unity.Services.CloudCode.Apis" Version="0.0.24" />
+      <PackageReference Include="Com.Unity.Services.CloudCode.Core" Version="0.0.3" />
+      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="7.0.1" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <!-- The tests replace the allocator's clock and waits (internal members). SplatterVaultAllocatorTests is
+           this folder's test project; AllocatorTests is the shared test project in Unity's
+           matchmaker-hosting-providers repository, so the same csproj works in both. -->
+      <InternalsVisibleTo Include="SplatterVaultAllocatorTests" />
+      <InternalsVisibleTo Include="AllocatorTests" />
+    </ItemGroup>
+
+    <PropertyGroup>
+        <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
+    </PropertyGroup>
+</Project>

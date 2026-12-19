@@ -6,4 +6,5 @@
   <Project Path="modules/EdgegapAllocator/Project/EdgegapAllocator.csproj" />
   <Project Path="modules/RocketScienceAllocator/Project/RocketScienceAllocator.csproj" />
   <Project Path="modules/LocalServerAllocator/Project/LocalServerAllocator.csproj" />
+  <Project Path="modules/SplatterVaultAllocator/Project/SplatterVaultAllocator.csproj" />
 </Solution>
