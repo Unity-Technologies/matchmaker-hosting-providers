@@ -87,7 +87,7 @@ public class ModuleConfig : ICloudCodeSetup
 			// pool's ticket timeoutSeconds to at least this.
 			MaxAllocationSeconds = 300,
 
-			// Your game needs a Ready Pattern: Poll hands a server out only once the game said it is ready.
+			// Your game needs a GAME_READY pattern (Event Tracking tab): Poll hands a server out only once the game said it is ready.
 			// Turning this on also hands it out once its ready deadline (server up + 300 s) has passed.
 			AllowReadyDeadlineFallback = false,
 

@@ -46,7 +46,7 @@ public class ServerSession
 	public string? StopReason { get; set; }
 
 	/// <summary>
-	/// True once the game server has said it is ready for players: its Ready Pattern matched, or it reported a match
+	/// True once the game server has said it is ready for players: its GAME_READY pattern matched, or it reported a match
 	/// in progress. Status Active alone only means the server has an address.
 	/// </summary>
 	[JsonProperty("ready")]

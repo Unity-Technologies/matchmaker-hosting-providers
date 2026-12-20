@@ -5,7 +5,7 @@ Unity Matchmaker (your own UGS matchmaker) asks SplatterVault for a server for e
 ## Prerequisites
 
 - A SplatterVault organization with your game set up (build uploaded, launch arguments declared). See the [SplatterVault developer docs](https://splattervault.com/developers).
-- **A Ready Pattern on your game** (game console, Process Configuration) that matches a line your server prints once players can join. Poll hands out a server only after that line. Without it, every allocation times out after `MaxAllocationSeconds` (or see `AllowReadyDeadlineFallback`).
+- **A GAME_READY pattern on your game** (game console, **Event Tracking** tab, **Manual Editor**, **Add Pattern**, event type `GAME_READY`) that matches a line your server prints once players can join. Poll hands out a server only after that line. The **Ready Pattern** field under Process Configuration is not enough on its own: a server started from a server pool may never see it. Without it, every allocation times out after `MaxAllocationSeconds` (or see `AllowReadyDeadlineFallback`).
 - **The assigned port.** If your game uses room ports, put `{{port}}` or `{{slavePort}}` in a launch argument on the game's Arguments tab and listen on that port: it is the port Poll hands to Matchmaker.
 - An **organization API key** for this module. In the SplatterVault dashboard, open your organization's API keys, create a key and give it only these permissions:
   - **Create sessions**
@@ -133,7 +133,7 @@ The clean-up runs only from a Poll call, and Matchmaker stops polling once the t
 
 ### `AllowReadyDeadlineFallback`
 
-Off by default: Poll hands out a server only once the game said it is ready (its Ready Pattern matched). When on, Poll also hands out a server whose ready deadline has passed (about 5 minutes after the server is up), and treats an answer with no `ready` field as ready.
+Off by default: Poll hands out a server only once the game said it is ready (its GAME_READY pattern matched). When on, Poll also hands out a server whose ready deadline has passed (about 5 minutes after the server is up), and treats an answer with no `ready` field as ready.
 
 Use it only for a game that cannot print a ready line. Players may reach a server that is not accepting them yet, and clients on `MatchmakeSessionAsync` fail outright if the server has not created the match session by then (they do not retry). It also adds the deadline's minutes to every match.
 
