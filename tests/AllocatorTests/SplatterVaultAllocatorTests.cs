@@ -1156,6 +1156,122 @@ public class SplatterVaultAllocatorTests
 		Assert.That(_handler.Requests.Any(r => r.Method == HttpMethod.Delete), Is.False, "an Active session is never deleted");
 	}
 
+	// ── Poll: the ready deadline fallback past MaxAllocationSeconds ────
+
+	[Test]
+	public async Task PollWithTheFallbackHandsOutAServerWhoseDeadlinePassedAfterMaxAllocationSeconds()
+	{
+		// Server up 95 s after the match was made: its deadline (up + 300 s) passed 5 s ago, 95 s past MaxAllocationSeconds.
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.OK, SessionJson(status: "Active", ready: false,
+			readyDeadlineAt: _clock.GetUtcNow().AddSeconds(-5), host: "203.0.113.42", port: 8100));
+
+		var poll = await CreateAllocator(Config(c => c.AllowReadyDeadlineFallback = true)).Poll(_executionContextMock.Object,
+			MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-400)));
+
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Allocated));
+		Assert.That(_handler.Requests.Any(r => r.Method != HttpMethod.Get), Is.False, "no clean-up");
+	}
+
+	[Test]
+	public async Task PollWithTheFallbackKeepsWaitingPastMaxAllocationSecondsForTheDeadline()
+	{
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.OK, SessionJson(status: "Active", ready: false,
+			readyDeadlineAt: _clock.GetUtcNow().AddSeconds(60), host: "203.0.113.42", port: 8100));
+		var allocator = CreateAllocator(Config(c => c.AllowReadyDeadlineFallback = true));
+		var createdAt = _clock.GetUtcNow().AddSeconds(-301);
+
+		var poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, createdAt));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Pending), "deadline not passed yet");
+
+		_clock.Advance(TimeSpan.FromSeconds(61));
+		poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, createdAt));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Allocated), "deadline passed: the fallback hands it out");
+		Assert.That(_handler.Requests.Any(r => r.Method != HttpMethod.Get), Is.False, "no clean-up");
+	}
+
+	[TestCase(60, TestName = "Fallback off, deadline not passed: gives up at MaxAllocationSeconds")]
+	[TestCase(-5, TestName = "Fallback off, deadline passed: gives up at MaxAllocationSeconds")]
+	public async Task PollWithoutTheFallbackStillGivesUpAtMaxAllocationSeconds(int deadlineInSeconds)
+	{
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.OK, SessionJson(status: "Active", ready: false,
+			readyDeadlineAt: _clock.GetUtcNow().AddSeconds(deadlineInSeconds), host: "203.0.113.42", port: 8100));
+		_handler.On(HttpMethod.Post, "/rest/credits/sessions/981/stop", HttpStatusCode.OK, """{"session":{"id":981},"totalHours":0.1,"totalCost":0.2}""");
+
+		var poll = await CreateAllocator().Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-301)));
+
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Error));
+		Assert.That(poll.Message, Is.EqualTo("SplatterVault session 981 was not ready within 300 s; it was stopped."));
+		Assert.That(Count(HttpMethod.Post, "/rest/credits/sessions/981/stop"), Is.EqualTo(1));
+	}
+
+	[Test]
+	public async Task PollWithTheFallbackGivesUpAtTheCapPastMaxAllocationSeconds()
+	{
+		// A deadline far off (a server that came up late) is waited for at most 15 minutes past MaxAllocationSeconds.
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.OK, SessionJson(status: "Active", ready: false,
+			readyDeadlineAt: _clock.GetUtcNow().AddMinutes(10), host: "203.0.113.42", port: 8100));
+		_handler.On(HttpMethod.Post, "/rest/credits/sessions/981/stop", HttpStatusCode.OK, """{"session":{"id":981},"totalHours":0.1,"totalCost":0.2}""");
+		var allocator = CreateAllocator(Config(c => c.AllowReadyDeadlineFallback = true));
+		var cap = 300 + (int)SplatterVaultAllocator.MaxReadyDeadlineWait.TotalSeconds;
+
+		var poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-cap)));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Pending), "at the cap, not past it");
+
+		poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-cap - 1)));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Error));
+		Assert.That(poll.Message, Is.EqualTo($"SplatterVault session 981 was not ready by its ready deadline (waited {cap + 1} s); it was stopped."));
+		Assert.That(Count(HttpMethod.Post, "/rest/credits/sessions/981/stop"), Is.EqualTo(1));
+	}
+
+	[Test]
+	public async Task PollWithTheFallbackGivesUpShortlyAfterAPassedDeadlineItCannotHandOut()
+	{
+		// Deadline passed but the session has no port yet: the fallback cannot hand it out. Poll waits the margin, then cleans up.
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.OK, SessionJson(status: "Active", ready: false,
+			readyDeadlineAt: _clock.GetUtcNow() - SplatterVaultAllocator.ReadyDeadlineMargin, host: "203.0.113.42"));
+		_handler.On(HttpMethod.Post, "/rest/credits/sessions/981/stop", HttpStatusCode.OK, """{"session":{"id":981},"totalHours":0.1,"totalCost":0.2}""");
+		var allocator = CreateAllocator(Config(c => c.AllowReadyDeadlineFallback = true));
+
+		var poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-420)));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Pending), "within the margin");
+
+		_clock.Advance(TimeSpan.FromSeconds(1));
+		poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-421)));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Error));
+		Assert.That(poll.Message, Does.StartWith("SplatterVault session 981 was not ready by its ready deadline (waited 421 s)"));
+	}
+
+	[Test]
+	public async Task PollWithTheFallbackStillDeletesAServerNotUpByMaxAllocationSeconds()
+	{
+		// No readyDeadlineAt yet (the server is not up): nothing to wait for past MaxAllocationSeconds.
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.OK, SessionJson(status: "Pending"));
+		_handler.On(HttpMethod.Delete, "/rest/subscriptions/sessions/981", HttpStatusCode.OK, "{}");
+
+		var poll = await CreateAllocator(Config(c => c.AllowReadyDeadlineFallback = true)).Poll(_executionContextMock.Object,
+			MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-301)));
+
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Error));
+		Assert.That(poll.Message, Is.EqualTo("SplatterVault session 981 was not ready within 300 s; it was deleted while still starting."));
+	}
+
+	[Test]
+	public async Task PollWithTheFallbackWaitsOutAFailedReadPastMaxAllocationSecondsUntilTheCap()
+	{
+		_handler.On(HttpMethod.Get, "/rest/game-sessions/981", HttpStatusCode.ServiceUnavailable, """{"name":"ERROR","message":"try later"}""");
+		_handler.On(HttpMethod.Post, "/rest/credits/sessions/981/stop", HttpStatusCode.OK, """{"session":{"id":981},"totalHours":0.1,"totalCost":0.2}""");
+		var allocator = CreateAllocator(Config(c => c.AllowReadyDeadlineFallback = true));
+		var cap = 300 + (int)SplatterVaultAllocator.MaxReadyDeadlineWait.TotalSeconds;
+
+		var poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-301)));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Pending), "the next read decides");
+		Assert.That(_handler.Requests.Any(r => r.Method != HttpMethod.Get), Is.False);
+
+		poll = await allocator.Poll(_executionContextMock.Object, MakePollRequest(981L, _clock.GetUtcNow().AddSeconds(-cap - 1)));
+		Assert.That(poll.Status, Is.EqualTo(PollStatus.Error));
+		Assert.That(Count(HttpMethod.Post, "/rest/credits/sessions/981/stop"), Is.EqualTo(1));
+	}
+
 	[Test]
 	public async Task PollStillHandsOutAServerThatBecameReadyAtTheDeadline()
 	{

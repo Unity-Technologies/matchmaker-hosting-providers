@@ -51,7 +51,7 @@ All configuration is set in `ModuleConfig.Setup()` in `Project/SplatterVaultAllo
 | `AutoDestroyOnProcessExit` | `true` | The session ends when your server exits. |
 | `FriendlyNamePrefix` | `"mm-"` | Session name = prefix + match id. |
 | `MaxAllocationSeconds` | `300` | How long Poll waits for ready before it cleans up and fails. |
-| `AllowReadyDeadlineFallback` | `false` | Also hand out a server whose ready deadline has passed. |
+| `AllowReadyDeadlineFallback` | `false` | Also hand out a server whose ready deadline has passed (needs a ticket `timeoutSeconds` of about 420; see below). |
 | `PreferIpAddress` | `true` | Hand out the server's IP when the connection's host is a host name. |
 | `RequireSecureUrl` | `false` | Browser games: wait for the `wss://` address. |
 | `RequestTimeoutSeconds` | `10` | Timeout of one SplatterVault request. |
@@ -137,6 +137,10 @@ Off by default: Poll hands out a server only once the game said it is ready (its
 
 Use it only for a game that cannot print a ready line. Players may reach a server that is not accepting them yet, and clients on `MatchmakeSessionAsync` fail outright if the server has not created the match session by then (they do not retry). It also adds the deadline's minutes to every match.
 
+The deadline is 300 seconds after the server is up (600 for a game with browser TLS), so it always falls after `MaxAllocationSeconds` (300 by default). With the fallback on, once the server is up `Poll` keeps waiting past `MaxAllocationSeconds` until 15 seconds after the deadline, at most 15 minutes past `MaxAllocationSeconds`, and only then cleans up. `MaxAllocationSeconds` can stay at 300: it still bounds the wait for a server that never comes up.
+
+Matchmaker stops polling at the ticket `timeoutSeconds`, and the module cannot outlive that. **With the fallback on, set the pool's ticket `timeoutSeconds` to about 420 (7 minutes), or 720 (12 minutes) for a game with browser TLS**: the deadline plus a server that takes up to two minutes to come up. Add more if your servers take longer to come up. With a shorter ticket timeout the fallback never fires: the ticket fails, and the server keeps running until `IdleTimeoutMinutes` stops it.
+
 ### `PreferIpAddress`
 
 On by default. A session's connection host can be a host name; Unity clients on an IpPort assignment need an IP address, so the module then hands out the server's IP instead. Turn it off to hand out the host as it is. Either way, `customData["host"]` carries the connection's host.
@@ -182,7 +186,7 @@ Set the pool's **Match Hosting** to **Cloud Code** with:
 | Allocate Function Name | `Matchmaker_AllocateServer` |
 | Poll Function Name | `Matchmaker_PollAllocation` |
 
-Keep the pool's ticket `timeoutSeconds` at least `MaxAllocationSeconds`.
+Keep the pool's ticket `timeoutSeconds` at least `MaxAllocationSeconds`; with `AllowReadyDeadlineFallback` on, about 420 (720 for a game with browser TLS).
 
 ## How It Works
 
@@ -199,7 +203,7 @@ Every call of one invocation shares a 12-second budget (Cloud Code ends an invoc
    - **Ended** (status Not Active, or a stop reason): `Error` with the stop reason.
    - **Passing failures** (no answer, 408, 429, 5xx): `Pending`, so Matchmaker polls again.
    - **401, 403, 404** and other refusals: `Error`.
-   - Past `MaxAllocationSeconds` without being ready: `POST /credits/sessions/{id}/stop` if the session is Active, `DELETE /subscriptions/sessions/{id}` if it is still starting (best effort, within the budget), then `Error`.
+   - Past `MaxAllocationSeconds` without being ready: `POST /credits/sessions/{id}/stop` if the session is Active, `DELETE /subscriptions/sessions/{id}` if it is still starting (best effort, within the budget), then `Error`. With `AllowReadyDeadlineFallback`, a session that reports its `readyDeadlineAt` gets until 15 seconds past it (at most 15 minutes past `MaxAllocationSeconds`), and a read that failed gets until that 15-minute limit (the next read decides).
 
 Per Unity's docs, each Allocate and each Poll is a Cloud Code invocation and counts toward your Cloud Code usage.
 

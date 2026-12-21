@@ -99,13 +99,18 @@ public class SplatterVaultAllocatorConfig
     /// How long Poll waits for the server to be ready, counted from the allocation's creation. After this, Poll stops
     /// the session (Active) or deletes it (still Pending), best effort, and returns an error. Set your Matchmaker
     /// pool's ticket <c>timeoutSeconds</c> to at least this: the clean-up runs only while Matchmaker still polls.
+    /// With <see cref="AllowReadyDeadlineFallback"/> on, Poll waits longer for a server that is up (see there).
     /// </summary>
     public int MaxAllocationSeconds { get; set; } = 300;
 
     /// <summary>
     /// Off (the default): Poll hands out a server only once the game said it is ready (<c>ready == true</c>: its Ready
-    /// Pattern matched). On: also once its <c>readyDeadlineAt</c> (server up + 300 s) has passed, or when the API sends
-    /// no <c>ready</c> field. Players may then get a server that is not accepting them yet.
+    /// Pattern matched). On: also once its <c>readyDeadlineAt</c> (server up + 300 s, + 300 s more for browser-TLS games)
+    /// has passed, or when the API sends no <c>ready</c> field. Players may then get a server that is not accepting them yet.
+    /// That deadline always falls after <see cref="MaxAllocationSeconds"/> (300 s by default), so with this on Poll keeps
+    /// waiting for a server that is up until 15 s past its deadline, at most 15 minutes past <see cref="MaxAllocationSeconds"/>.
+    /// Matchmaker stops polling at the ticket <c>timeoutSeconds</c>: set it to about 420 (720 for browser-TLS games), or
+    /// the fallback never fires and the server runs until <see cref="IdleTimeoutMinutes"/> stops it.
     /// </summary>
     public bool AllowReadyDeadlineFallback { get; set; }
 

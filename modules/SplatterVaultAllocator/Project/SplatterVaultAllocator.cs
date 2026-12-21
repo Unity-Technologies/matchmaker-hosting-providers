@@ -88,7 +88,10 @@ public class ModuleConfig : ICloudCodeSetup
 			MaxAllocationSeconds = 300,
 
 			// Your game needs a GAME_READY pattern (Event Tracking tab): Poll hands a server out only once the game said it is ready.
-			// Turning this on also hands it out once its ready deadline (server up + 300 s) has passed.
+			// Turning this on also hands it out once its ready deadline (server up + 300 s; + 300 s more for browser-TLS
+			// games) has passed: Poll then waits for that deadline past MaxAllocationSeconds (at most 15 minutes more).
+			// Matchmaker stops polling at the ticket timeout, so set timeoutSeconds to about 420 (720 for browser-TLS
+			// games) or the fallback never fires. Players may get a server that is not accepting them yet.
 			AllowReadyDeadlineFallback = false,
 
 			// Hand out the server's IP address when the connection's host is a host name.
@@ -125,6 +128,13 @@ public class SplatterVaultAllocator(
 
 	// The wait before the one retry of a 408/429/503 create, when SplatterVault sends no Retry-After.
 	private static readonly TimeSpan DefaultRetryWait = TimeSpan.FromSeconds(1);
+
+	// With the ready deadline fallback, Poll waits this long past a session's readyDeadlineAt before giving up, so at
+	// least one poll sees the deadline passed.
+	internal static readonly TimeSpan ReadyDeadlineMargin = TimeSpan.FromSeconds(15);
+
+	// The most the ready deadline fallback waits past MaxAllocationSeconds.
+	internal static readonly TimeSpan MaxReadyDeadlineWait = TimeSpan.FromMinutes(15);
 
 	// The statuses a create can leave a session in; lookups look only at these.
 	private const string OpenStatuses = "Pending,Active";
@@ -381,9 +391,16 @@ public class SplatterVaultAllocator(
 			}
 
 			// Not ready yet, or a passing failure.
-			if (IsPastDeadline(request!.AllocationCreatedTime))
+			var createdTime = request!.AllocationCreatedTime;
+			var giveUpTime = GiveUpTime(createdTime, session);
+			if (giveUpTime != null && Time.GetUtcNow() > giveUpTime.Value)
 			{
 				var outcome = await CleanUpAsync(client, sessionId.Value, session, matchId, budget);
+				if (giveUpTime.Value > createdTime + TimeSpan.FromSeconds(allocatorConfig.MaxAllocationSeconds))
+				{
+					var waited = (long)(Time.GetUtcNow() - createdTime).TotalSeconds;
+					return PollError($"SplatterVault session {sessionId} was not ready by its ready deadline (waited {waited} s); {outcome}");
+				}
 				return PollError($"SplatterVault session {sessionId} was not ready within {allocatorConfig.MaxAllocationSeconds} s; {outcome}");
 			}
 
@@ -732,11 +749,35 @@ public class SplatterVaultAllocator(
 			: name.Substring(0, SplatterVaultAllocatorConfig.MaxFriendlyNameLength);
 	}
 
-	private bool IsPastDeadline(DateTimeOffset allocationCreatedTime)
+	/// <summary>
+	/// When Poll gives up on a session that is not ready, or null for never (<c>MaxAllocationSeconds</c> 0 or less, or no
+	/// creation time). Normally the allocation's creation plus <c>MaxAllocationSeconds</c>. With the ready deadline fallback,
+	/// a session that reports its <c>readyDeadlineAt</c> is waited for until <see cref="ReadyDeadlineMargin"/> past it, even
+	/// past <c>MaxAllocationSeconds</c> (at most <see cref="MaxReadyDeadlineWait"/> more): SplatterVault sets the deadline
+	/// when the server is up (plus 300 s, more for browser games), so with the default 300 s it always falls after Poll
+	/// would give up and the fallback could otherwise never apply. A session that could not be read this time is given
+	/// until that same limit; the next read decides.
+	/// </summary>
+	private DateTimeOffset? GiveUpTime(DateTimeOffset allocationCreatedTime, ServerSession? session)
 	{
 		if (allocatorConfig.MaxAllocationSeconds <= 0 || allocationCreatedTime == default)
-			return false;
-		return Time.GetUtcNow() - allocationCreatedTime > TimeSpan.FromSeconds(allocatorConfig.MaxAllocationSeconds);
+			return null;
+		var giveUp = allocationCreatedTime + TimeSpan.FromSeconds(allocatorConfig.MaxAllocationSeconds);
+		if (!allocatorConfig.AllowReadyDeadlineFallback)
+			return giveUp;
+
+		var limit = giveUp + MaxReadyDeadlineWait;
+		DateTimeOffset wanted;
+		if (session == null)
+			wanted = limit;
+		else if (session.ReadyDeadlineAt is { } readyDeadline && !session.IsEnded)
+			wanted = readyDeadline + ReadyDeadlineMargin;
+		else
+			return giveUp;
+
+		if (wanted > limit)
+			wanted = limit;
+		return wanted > giveUp ? wanted : giveUp;
 	}
 
 	private TimeSpan RequestTimeout =>

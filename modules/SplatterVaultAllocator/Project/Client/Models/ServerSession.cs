@@ -52,7 +52,7 @@ public class ServerSession
 	[JsonProperty("ready")]
 	public bool? Ready { get; set; }
 
-	/// <summary>When the game server is expected to be ready by (server up + 300 s). Null until the server is up.</summary>
+	/// <summary>When the game server is expected to be ready by (server up + 300 s, + 300 s more for browser-TLS games). Null until the server is up.</summary>
 	[JsonProperty("readyDeadlineAt")]
 	public DateTimeOffset? ReadyDeadlineAt { get; set; }
 
